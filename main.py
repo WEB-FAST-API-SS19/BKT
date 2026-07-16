@@ -1,78 +1,103 @@
-from fastapi import FastAPI, Depends, HTTPException, Request, status
+import math
+from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
-from fastapi.exceptions import RequestValidationError
 from sqlalchemy.orm import Session
-from datetime import datetime
-from database import engine, get_db
-import models, schemas, crud
+from sqlalchemy.exc import IntegrityError
+from typing import Optional, List
 
-# Hàm tự động tạo bảng
-def init_db():
-    models.Base.metadata.create_all(bind=engine)
+from database import engine, Base, get_db
+import models
+import schemas
+import service
 
-init_db()
+# Tự động tạo bảng (chỉ dùng cho môi trường dev/thực hành)
+Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="TechRent Device Manager API")
+app = FastAPI(title="Clinic Management API")
 
-# Hàm chuẩn hóa đầu ra 6 trường
-def format_response(request: Request, status_code: int, data: any, message: str, error: str = None):
+# --- YÊU CẦU 2: GLOBAL EXCEPTION HANDLER ---
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request, exc: IntegrityError):
+    return JSONResponse(
+        status_code=400,
+        content={"detail": f"Lỗi toàn vẹn dữ liệu: Có thể do trùng lặp mã hoặc khóa ngoại không hợp lệ. ({str(exc.orig)})"}
+    )
+
+# --- CLINIC ENDPOINTS ---
+
+@app.post("/clinics", response_model=schemas.ClinicResponse, status_code=status.HTTP_201_CREATED)
+def create_clinic_endpoint(clinic: schemas.ClinicCreate, db: Session = Depends(get_db)):
+    return service.create_clinic(db, clinic)
+
+@app.get("/clinics", response_model=schemas.PaginatedClinicResponse)
+def get_clinics(
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=1, le=100),
+    search: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    query = db.query(models.Clinic)
+    if search:
+        query = query.filter(models.Clinic.clinic_name.ilike(f"%{search}%"))
+        
+    total_records = query.count()
+    total_pages = math.ceil(total_records / limit)
+    offset = (page - 1) * limit
+    
+    clinics = query.offset(offset).limit(limit).all()
+    
     return {
-        "statusCode": status_code,
-        "data": data,
-        "message": message,
-        "timestamp": datetime.now().isoformat(timespec='seconds'),
-        "path": request.url.path,
-        "error": error
+        "total_records": total_records,
+        "total_pages": total_pages,
+        "current_page": page,
+        "data": clinics
     }
 
-# Bắt lỗi Pydantic Validation (Lỗi 422) thành chuẩn Response 6 trường
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content=format_response(request, 422, None, "Dữ liệu đầu vào không hợp lệ", str(exc.errors()))
-    )
+@app.get("/clinics/{clinic_id}", response_model=schemas.ClinicDetailResponse)
+def get_clinic_detail(clinic_id: int, db: Session = Depends(get_db)):
+    clinic = service.get_clinic_by_id(db, clinic_id)
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phòng khám")
+    return clinic
 
-# Bắt lỗi HTTPException (404, 400, 409...) thành chuẩn Response 6 trường
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=format_response(request, exc.status_code, None, exc.detail, exc.detail)
-    )
+# --- DOCTOR ENDPOINTS ---
 
-@app.get("/devices")
-def read_devices(request: Request, category: str = None, status: str = None, sort_by: str = None, order: str = "asc", db: Session = Depends(get_db)):
-    devices = crud.get_devices(db, category=category, status=status, sort_by=sort_by, order=order)
-    return format_response(request, 200, devices, "Lấy danh sách thiết bị thành công")
+@app.post("/doctors", response_model=schemas.DoctorResponse, status_code=status.HTTP_201_CREATED)
+def create_doctor_endpoint(doctor: schemas.DoctorCreate, db: Session = Depends(get_db)):
+    # Có thể check trước clinic_id nếu muốn trả về 400 rõ ràng hơn (dù IntegrityError đã cover)
+    clinic = service.get_clinic_by_id(db, doctor.clinic_id)
+    if not clinic:
+         raise HTTPException(status_code=400, detail="clinic_id không tồn tại")
+    
+    # Validation doctor_code trùng lặp được xử lý tự động qua IntegrityError Handler
+    return service.create_doctor(db, doctor)
 
-@app.get("/devices/{device_id}")
-def read_device(device_id: str, request: Request, db: Session = Depends(get_db)):
-    db_device = crud.get_device(db, device_id=device_id)
-    if db_device is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy mã thiết bị")
-    return format_response(request, 200, db_device, "Lấy thông tin chi tiết thành công")
+@app.get("/doctors", response_model=List[schemas.DoctorResponse])
+def get_doctors_by_clinic(clinic_id: Optional[int] = None, db: Session = Depends(get_db)):
+    query = db.query(models.Doctor)
+    if clinic_id:
+        query = query.filter(models.Doctor.clinic_id == clinic_id)
+    return query.all()
 
-@app.post("/devices", status_code=201)
-def create_device(device: schemas.DeviceCreate, request: Request, db: Session = Depends(get_db)):
-    db_device = crud.get_device(db, device_id=device.id)
-    if db_device:
-        raise HTTPException(status_code=400, detail="Mã thiết bị đã tồn tại (Trùng khóa chính)")
-    created_device = crud.create_device(db, device)
-    return format_response(request, 201, created_device, "Thêm mới thiết bị thành công")
+@app.get("/doctors/{doctor_id}", response_model=schemas.DoctorResponse)
+def get_doctor_detail(doctor_id: int, db: Session = Depends(get_db)):
+    doctor = service.get_doctor_by_id(db, doctor_id)
+    if not doctor:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bác sĩ")
+    return doctor
 
-@app.put("/devices/{device_id}")
-def update_device(device_id: str, device_update: schemas.DeviceUpdate, request: Request, db: Session = Depends(get_db)):
-    db_device = crud.get_device(db, device_id=device_id)
-    if db_device is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị để cập nhật")
-    updated_device = crud.update_device(db, db_device, device_update)
-    return format_response(request, 200, updated_device, "Cập nhật thiết bị thành công")
+@app.patch("/doctors/{doctor_id}", response_model=schemas.DoctorResponse)
+def update_doctor_endpoint(doctor_id: int, doctor_update: schemas.DoctorUpdate, db: Session = Depends(get_db)):
+    updated_doctor = service.update_doctor(db, doctor_id, doctor_update)
+    if not updated_doctor:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bác sĩ để cập nhật")
+    return updated_doctor
 
-@app.delete("/devices/{device_id}")
-def delete_device(device_id: str, request: Request, db: Session = Depends(get_db)):
-    db_device = crud.get_device(db, device_id=device_id)
-    if db_device is None:
-        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị để xóa")
-    crud.delete_device(db, db_device)
-    return format_response(request, 200, None, "Xóa thiết bị thành công")
+# --- LICENSE ENDPOINTS ---
+
+@app.delete("/licenses/{license_id}", status_code=status.HTTP_200_OK)
+def delete_license_endpoint(license_id: int, db: Session = Depends(get_db)):
+    success = service.delete_license(db, license_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chứng chỉ hành nghề")
+    return {"message": "Deleted"}

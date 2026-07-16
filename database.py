@@ -1,16 +1,16 @@
 from sqlalchemy import create_engine
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy_utils import database_exists,create_database
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-# Đổi root và password tương ứng với MySQL của bạn
-SQLALCHEMY_DATABASE_URL = "mysql+pymysql://root:123456@localhost:3306/hospital_db"
+# Bạn thay username và password của bạn vào đây nhé
+SQLALCHEMY_DATABASE_URL = "mysql+pymysql://root:password@localhost/hospital_db"
 
-engine = create_engine(SQLALCHEMY_DATABASE_URL)
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL,
+    pool_size=10,
+    max_overflow=20
+)
+
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-if not database_exists(engine.url):
-    create_database(engine.url)
 
 Base = declarative_base()
 
