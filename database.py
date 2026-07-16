@@ -2,7 +2,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 # Bạn thay username và password của bạn vào đây nhé
-SQLALCHEMY_DATABASE_URL = "mysql+pymysql://root:password@localhost/hospital_db"
+SQLALCHEMY_DATABASE_URL = "mysql+pymysql://root:123456@localhost/hospital_db"
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
